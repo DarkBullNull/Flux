@@ -36,6 +36,7 @@ impl ShellEntry {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub enum ShellTarget {
     Items(Vec<PathBuf>),
     Background(PathBuf),
@@ -73,14 +74,12 @@ impl ShellMenus {
         Some(ShellMenus { Requests, Thread })
     }
 
-    fn Post(&self, Item: Request) {
-        if self.Requests.send(Item).is_ok() {
-            let _ = unsafe { PostThreadMessageW(self.Thread, WM_APP, WPARAM(0), LPARAM(0)) };
-        }
+    fn Post(&self, Item: Request) -> bool {
+        self.Requests.send(Item).is_ok() && unsafe { PostThreadMessageW(self.Thread, WM_APP, WPARAM(0), LPARAM(0)) }.is_ok()
     }
 
-    pub fn Build(&self, Token: u64, Target: ShellTarget, Extended: bool) {
-        self.Post(Request::Build { Token, Target, Extended });
+    pub fn Build(&self, Token: u64, Target: ShellTarget, Extended: bool) -> bool {
+        self.Post(Request::Build { Token, Target, Extended })
     }
 
     pub fn Invoke(&self, Token: u64, Command: u32, X: i32, Y: i32) {
@@ -116,7 +115,14 @@ fn Run(Window: HWND, Sink: EventSink, Incoming: Receiver<Request>, Ready: Sender
                 match Item {
                     Request::Build { Token, Target, Extended } if Some(Position) == LastBuild => {
                         drop(Active.take());
-                        Active = Build(Window, &Sink, Token, Target, Extended);
+                        let Entries = match Build(Window, Token, Target, Extended) {
+                            Some((Menu, Entries)) => {
+                                Active = Some(Menu);
+                                Entries
+                            }
+                            None => Vec::new(),
+                        };
+                        Sink.Send(Event::ShellMenu(ShellMenuUpdate::Ready { Token, Entries }));
                     }
                     Request::Build { .. } => {}
                     Request::Invoke { Token, Command, X, Y, Control, Shift } => {
@@ -139,26 +145,20 @@ fn Run(Window: HWND, Sink: EventSink, Incoming: Receiver<Request>, Ready: Sender
     }
 }
 
-fn Build(Window: HWND, Sink: &EventSink, Token: u64, Target: ShellTarget, Extended: bool) -> Option<Built> {
-    let Shell = match &Target {
+fn Build(Window: HWND, Token: u64, Target: ShellTarget, Extended: bool) -> Option<(Built, Vec<ShellEntry>)> {
+    let (Context, Pidls) = match &Target {
         ShellTarget::Items(Items) => ItemsMenu(Window, Items),
         ShellTarget::Background(Directory) => BackgroundMenu(Window, Directory),
-    };
-    let Some((Context, Pidls)) = Shell else {
-        Sink.Send(Event::ShellMenu(ShellMenuUpdate::Ready { Token, Entries: Vec::new() }));
-        return None;
-    };
+    }?;
     let Menu = MenuHandle(unsafe { CreatePopupMenu() }.ok()?);
     let Flags = CMF_NORMAL | CMF_EXPLORE | CMF_CANRENAME | if Extended { CMF_EXTENDEDVERBS } else { 0 };
     if unsafe { Context.QueryContextMenu(Menu.0, 0, ShellFirst, ShellLast, Flags) }.is_err() {
-        Sink.Send(Event::ShellMenu(ShellMenuUpdate::Ready { Token, Entries: Vec::new() }));
         return None;
     }
     let Second = Context.cast::<IContextMenu2>().ok();
     let Third = Context.cast::<IContextMenu3>().ok();
     let Entries = Walk(&Context, Second.as_ref(), Third.as_ref(), Menu.0, 0);
-    Sink.Send(Event::ShellMenu(ShellMenuUpdate::Ready { Token, Entries }));
-    Some(Built { Token, Context, _Menu: Menu, _Pidls: Pidls })
+    Some((Built { Token, Context, _Menu: Menu, _Pidls: Pidls }, Entries))
 }
 
 fn Walk(Context: &IContextMenu, Second: Option<&IContextMenu2>, Third: Option<&IContextMenu3>, Menu: HMENU, Depth: u32) -> Vec<ShellEntry> {
@@ -195,7 +195,7 @@ fn Walk(Context: &IContextMenu, Second: Option<&IContextMenu2>, Third: Option<&I
         }
         let Command = (!HasChildren && (ShellFirst..=ShellLast).contains(&Info.wID)).then(|| Info.wID - ShellFirst);
         Entries.push(ShellEntry {
-            Verb: Command.map(|Offset| VerbOf(Context, Offset)).unwrap_or_default(),
+            Verb: Command.filter(|_| Depth == 0).map(|Offset| VerbOf(Context, Offset)).unwrap_or_default(),
             Help: Command.map(|Offset| CommandText(Context, Offset, GCS_HELPTEXTW)).unwrap_or_default(),
             Label,
             Command,

@@ -386,6 +386,7 @@ pub fn OverlayKey(App: &mut App, Key: u16, Control: bool, Shift: bool) -> bool {
                 }
             }
         }
+        Some(Overlay::Menu(State)) if State.Token != 0 && Key != 0x1B && Key != VK_DOWN.0 && Key != VK_UP.0 => {}
         Some(Overlay::Menu(_)) => return Menu::MenuKey(App, Key),
         Some(Overlay::Settings(View)) => match Key {
             0x1B => App.CloseOverlay(),
@@ -691,6 +692,10 @@ pub fn DrawOverlay(App: &mut App) {
         Some(Overlay::Palette(_)) => 1,
         Some(Overlay::Prompt(_)) => 2,
         Some(Overlay::Modules(_)) => 3,
+        Some(Overlay::Menu(State)) if State.Token != 0 => {
+            App.Hits.Push(Rect::New(0.0, 0.0, App.Width, App.Height), Hit::Nothing);
+            0
+        }
         Some(Overlay::Menu(_)) => 4,
         Some(Overlay::Settings(_)) => 5,
     };

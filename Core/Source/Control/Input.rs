@@ -47,6 +47,10 @@ fn IsButtonHit(Target: Hit) -> bool {
 
 impl App {
     pub fn OnKeyDown(&mut self, Key: u16, System: bool) -> bool {
+        if Key == 0x1B && self.Pointer.Context.take().is_some() {
+            Platform::Release();
+            return true;
+        }
         let (Control, Shift, Alt) = Modifiers();
         let Pane = self.ActivePane;
         match self.Focus {
@@ -331,6 +335,7 @@ impl App {
     }
 
     pub fn OnMouseDown(&mut self, Button: u8, X: f32, Y: f32, Double: bool) {
+        self.Pointer.Context = None;
         let (Target, Area) = self.Hits.Find(X, Y);
         let EditingBefore = (self.Focus == Focus::Address).then_some(self.ActivePane);
         let (Control, Shift, _) = Modifiers();
@@ -370,6 +375,7 @@ impl App {
             self.Invalidate();
             return;
         }
+        let mut ContextItem = None;
         match (Button, Target) {
             (0, Hit::Tab { Pane: TabPane, Index }) => {
                 self.ActivateTab(TabPane as usize, Index as usize);
@@ -421,19 +427,28 @@ impl App {
                 let Direction = if Thumb.is_some_and(|Thumb| Y < Thumb.Top) { -1.0 } else { 1.0 };
                 FileView::ScrollBy(self, TrackPane, Direction * Page, false);
             }
-            (_, Hit::List { Pane: ListPane }) => self.ListMouseDown(Button, ListPane as usize, X, Y, Double, Control, Shift),
+            (_, Hit::List { Pane: ListPane }) => {
+                let Pane = ListPane as usize;
+                let Position = FileView::HitItem(self, Pane, X, Y);
+                if Button == 1 {
+                    ContextItem = Position.map(|Position| self.Tab(Pane).Order[Position]);
+                }
+                self.ListMouseDown(Button, Pane, Position, X, Y, Double, Control, Shift);
+            }
             (0, Hit::SidebarToggle(Row)) => self.ToggleTreeRow(Row as usize),
             (0, Hit::Overlay) => {}
             (0, Hit::Inspector) => {}
             (1, _) | (2, _) => self.Pointer.Hover = Target,
             _ => {}
         }
+        if Button == 1 {
+            self.PrepareContextMenu(Target, ContextItem, Shift);
+        }
         self.Invalidate();
     }
 
-    fn ListMouseDown(&mut self, Button: u8, Pane: usize, X: f32, Y: f32, Double: bool, Control: bool, Shift: bool) {
+    fn ListMouseDown(&mut self, Button: u8, Pane: usize, Hit: Option<usize>, X: f32, Y: f32, Double: bool, Control: bool, Shift: bool) {
         self.Focus = Focus::List;
-        let Hit = FileView::HitItem(self, Pane, X, Y);
         if Button == 2 {
             if let Some(Position) = Hit {
                 let Index = self.Tab(Pane).Order[Position];
@@ -510,6 +525,7 @@ impl App {
     pub fn OnMouseUp(&mut self, Button: u8, X: f32, Y: f32) {
         let (Target, _) = self.Hits.Find(X, Y);
         let Drag = std::mem::replace(&mut self.Pointer.Drag, DragState::Idle);
+        let Context = self.Pointer.Context.take();
         Platform::Release();
         let Pressed = self.Pointer.Hover;
         match Drag {
@@ -529,8 +545,10 @@ impl App {
         if Button == 0 && IsButtonHit(Target) && Target == Pressed {
             self.Click(Target, X, Y);
         }
-        if Button == 1 {
+        if Button == 1 && Context.as_ref().is_some_and(|Press| Press.Hit == Target) {
+            self.Pointer.Context = Context;
             self.RightClick(Target, X, Y);
+            self.Pointer.Context = None;
         }
         if Button == 2 {
             self.MiddleClick(Target);
@@ -617,8 +635,11 @@ impl App {
         match Target {
             Hit::List { Pane } => {
                 let Pane = Pane as usize;
-                let OnItem = FileView::HitItem(self, Pane, X, Y).is_some();
-                self.ShowContextMenu(Pane, X, Y, OnItem);
+                let Tab = self.Tab(Pane);
+                let Index = FileView::HitItem(self, Pane, X, Y).map(|Position| Tab.Order[Position]);
+                if self.Pointer.Context.as_ref().is_some_and(|Press| Press.TabToken == Tab.Token && Press.Index == Index) {
+                    self.ShowContextMenu(Pane, X, Y, Index.is_some());
+                }
             }
             Hit::Tab { Pane, Index } => self.ShowTabMenu(Pane as usize, Index as usize, X, Y),
             Hit::Header { .. } | Hit::HeaderResize { .. } => self.ShowColumnsMenu(X, Y),

@@ -112,6 +112,7 @@ pub struct PointerState {
     pub Y: f32,
     pub Hover: Hit,
     pub Drag: DragState,
+    pub Context: Option<crate::Interface::Overlays::Menu::Native::ContextPress>,
     pub Tracking: bool,
 }
 
@@ -402,7 +403,7 @@ impl App {
             Focus: Focus::List,
             Rename: None,
             Overlay: None,
-            Pointer: PointerState { X: -1.0, Y: -1.0, Hover: Hit::Nothing, Drag: DragState::Idle, Tracking: false },
+            Pointer: PointerState { X: -1.0, Y: -1.0, Hover: Hit::Nothing, Drag: DragState::Idle, Context: None, Tracking: false },
             DropHover: None,
             Sink,
             Queue,
@@ -633,6 +634,7 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_CAPTURECHANGED => {
+                self.Pointer.Context = None;
                 if !matches!(self.Pointer.Drag, DragState::Idle) {
                     self.Pointer.Drag = DragState::Idle;
                     self.Invalidate();

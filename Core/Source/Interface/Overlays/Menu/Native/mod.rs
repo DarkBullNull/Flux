@@ -1,8 +1,10 @@
 use super::{MenuAction, MenuEntry};
 use crate::Application::App;
 use crate::Control::Commands::Command;
+use crate::FileSystem::Location;
 use crate::Interface::Overlays::Overlay;
-use crate::Interface::Renderer;
+use crate::Interface::{Hit, Renderer};
+use crate::Platform;
 use crate::Platform::Menus::Extensions::{ShellEntry, ShellMenuUpdate, ShellMenus, ShellTarget};
 use crate::Services::Workers::NewIdentifier;
 use std::cell::RefCell;
@@ -11,6 +13,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
+
+pub struct ContextPress {
+    pub Hit: Hit,
+    pub TabToken: u64,
+    pub Index: Option<u32>,
+    Target: Option<ShellTarget>,
+    Extended: bool,
+    Token: u64,
+    Entries: Option<Vec<ShellEntry>>,
+}
 
 const SkippedVerbs: [&str; 21] = [
     "open", "opennewwindow", "opennewprocess", "opennewtab", "explore", "find", "openas", "runas", "runasuser", "cut", "copy", "paste", "pastelink", "delete",
@@ -45,15 +57,41 @@ impl MenuImage {
 }
 
 impl App {
-    pub fn RequestShellEntries(&mut self, Target: ShellTarget) {
+    fn StartShellMenu(&mut self, Target: ShellTarget, Extended: bool) -> Option<u64> {
         if self.ShellMenus.is_none() {
             self.ShellMenus = ShellMenus::Start(self.Window, self.Sink.clone());
         }
+        let Service = self.ShellMenus.as_ref()?;
         let Token = NewIdentifier();
+        Service.Build(Token, Target, Extended).then_some(Token)
+    }
+
+    pub fn PrepareContextMenu(&mut self, Hit: Hit, Index: Option<u32>, Extended: bool) {
+        let Tab = self.Tab(self.ActivePane);
+        let Target = match (Hit, Index, &Tab.Location) {
+            (Hit::List { .. }, Some(Item), _) if Tab.SelectedCount == 1 => Some(ShellTarget::Items(vec![Tab.Listing.FullPath(Item)])),
+            (Hit::List { .. } | Hit::Crumb { .. } | Hit::Address { .. }, None, Location::Directory(Folder)) => Some(ShellTarget::Background(Folder.clone())),
+            _ => None,
+        };
+        let TabToken = Tab.Token;
+        let Token = Target.clone().and_then(|Target| self.StartShellMenu(Target, Extended)).unwrap_or(0);
+        self.Pointer.Context = Some(ContextPress { Hit, TabToken, Index, Target, Extended, Token, Entries: None });
+    }
+
+    pub fn RequestShellEntries(&mut self, Target: ShellTarget) {
+        let Extended = Platform::KeyDown(0x10);
+        let Prepared = self.Pointer.Context.take().filter(|Press| Press.Token != 0 && Press.Extended == Extended && Press.Target.as_ref() == Some(&Target));
+        let (Token, Entries) = match Prepared {
+            Some(Press) => (Press.Token, Press.Entries),
+            None => {
+                let Some(Token) = self.StartShellMenu(Target, Extended) else { return };
+                (Token, None)
+            }
+        };
         let Some(Overlay::Menu(State)) = &mut self.Overlay else { return };
         State.Token = Token;
-        if let Some(Service) = &self.ShellMenus {
-            Service.Build(Token, Target, crate::Platform::KeyDown(0x10));
+        if let Some(Entries) = Entries {
+            self.AcceptShellMenu(ShellMenuUpdate::Ready { Token, Entries });
         }
     }
 
@@ -71,21 +109,25 @@ impl App {
             }
             ShellMenuUpdate::Ready { Token, Entries } => (Token, Entries),
         };
-        let Room = self.Height - 8.0;
-        let Inline = self.Settings.ShellActionsInline;
-        self.ShellUsage.Ensure(self.Paths.MenuUsageFile());
-        let Usage = &self.ShellUsage;
+        if let Some(Press) = self.Pointer.Context.as_mut().filter(|Press| Press.Token == Token) {
+            Press.Entries = Some(Entries);
+            return;
+        }
         let Some(Overlay::Menu(State)) = &mut self.Overlay else { return };
         if Token == 0 || State.Token != Token {
             return;
         }
+        State.Token = 0;
+        self.ShellUsage.Ensure(self.Paths.MenuUsageFile());
         let Existing = OwnLabels(&State.Entries);
-        let Extra = Rank(Convert(Entries, Token, &Existing, 0, ""), Usage);
+        let Extra = Rank(Convert(Entries, Token, &Existing, 0, ""), &self.ShellUsage);
         if Extra.is_empty() {
             return;
         }
         let Anchor = State.Entries.iter().position(|Entry| matches!(Entry.Action, Some(MenuAction::Run(Command::Properties)))).unwrap_or(State.Entries.len());
         let Insert = if Anchor > 0 && State.Entries[Anchor - 1].IsSeparator() { Anchor - 1 } else { Anchor };
+        let Room = self.Height - 8.0;
+        let Inline = self.Settings.ShellActionsInline;
         let Height = |Entries: &[MenuEntry]| Entries.iter().map(|Entry| if Entry.IsSeparator() { super::SeparatorHeight } else { super::RowHeight }).sum::<f32>();
         let mut Free = Room - 8.0 - Height(&State.Entries) - super::SeparatorHeight - super::RowHeight;
         let mut Block = vec![MenuEntry::Separator()];
@@ -114,11 +156,6 @@ impl App {
         if let Some(Value) = State.Selected.first_mut().and_then(Option::as_mut).filter(|Value| **Value >= Insert) {
             *Value += Added;
         }
-        if let Some(Value) = State.Open.first_mut().filter(|Value| **Value >= Insert) {
-            *Value += Added;
-        }
-        self.HideTip();
-        self.Invalidate();
     }
 }
 

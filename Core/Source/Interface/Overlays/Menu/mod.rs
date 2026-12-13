@@ -423,6 +423,10 @@ impl App {
             self.ActivePane = *Pane;
         }
         match Action {
+            MenuAction::Run(Command::Properties) => match Purpose {
+                MenuPurpose::Context { Background: Some(Folder), .. } => self.Deferred.push(Deferred::Properties(vec![Folder])),
+                _ => self.Execute(Command::Properties),
+            },
             MenuAction::Run(Item) => self.Execute(Item),
             MenuAction::Sort(Key) => {
                 let Pane = self.ActivePane;

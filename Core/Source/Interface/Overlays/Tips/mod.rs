@@ -3,7 +3,7 @@ use super::Overlay;
 use crate::Application::App;
 use crate::Control::Commands::Command;
 use crate::FileSystem::Sorting::SortKey;
-use crate::Interface::{Hit, Rect};
+use crate::Interface::{FileView, Hit, Rect};
 use crate::Platform;
 
 const Delay: u32 = 550;
@@ -24,7 +24,11 @@ impl Default for TipState {
 
 impl TipState {
     fn AtPointer(&self, Hover: Hit, Hits: &crate::Interface::HitList, X: f32, Y: f32) -> bool {
-        self.Target != Hit::Nothing && self.Target == Hover && Hits.Find(X, Y).0 == self.Target
+        let Target = match self.Target {
+            Hit::FileName { Pane, .. } => Hit::List { Pane },
+            Other => Other,
+        };
+        Target != Hit::Nothing && Target == Hover && Hits.Find(X, Y).0 == Target
     }
 }
 
@@ -225,6 +229,12 @@ pub fn Text(App: &App, Target: Hit) -> Option<String> {
         Hit::FilterClear { .. } => "Clear the filter and show every item again.",
         Hit::Header { .. } => "Sort by this column. Click again to reverse. Right-click to choose which columns are shown.",
         Hit::HeaderResize { .. } => "Drag to change the width of this column.",
+        Hit::FileName { Pane, Index, .. } => {
+            if FileView::NameTip(App, Pane) != Some(Target) {
+                return None;
+            }
+            return Some(App.Tab(Pane as usize).Listing.NameString(Index));
+        }
         Hit::SidebarRow(Row) => return crate::Interface::Chrome::Sidebar::RowPath(App, Row as usize).map(|Item| Item.display().to_string()),
         Hit::SidebarToggle(_) => "Collapse or expand this section.",
         Hit::InspectorAction(0) => ForCommand(Command::CalculateSize),
@@ -242,13 +252,17 @@ pub fn Text(App: &App, Target: Hit) -> Option<String> {
 
 impl App {
     pub fn TrackTip(&mut self, Target: Hit) {
+        let Target = match Target {
+            Hit::List { Pane } => FileView::NameTip(self, Pane).unwrap_or(Hit::Nothing),
+            Other => Other,
+        };
         if self.Tip.Target == Target {
             return;
         }
         let WasShown = self.Tip.Shown;
         self.Tip = TipState { Target, Shown: false };
         Platform::StopTimer(self.Window, Platform::TimerTooltip);
-        if Text(self, Target).is_some() {
+        if matches!(Target, Hit::FileName { .. }) || Text(self, Target).is_some() {
             Platform::StartTimer(self.Window, Platform::TimerTooltip, if WasShown { Chained } else { Delay });
         }
         if WasShown {
@@ -293,8 +307,17 @@ pub fn Draw(App: &mut App) {
     };
     let Wide: Vec<u16> = Content.encode_utf16().collect();
     let Colors = App.Theme.Colors.clone();
-    let Width = App.Draw.Measure(&Wide, crate::Interface::Style::Body).min(MaxWidth) + 2.0;
-    let Height = App.Draw.WrappedHeight(&Wide, Width, false);
+    let Preferred = App.Draw.Measure(&Wide, crate::Interface::Style::Body).min(MaxWidth) + 2.0;
+    let Name = if matches!(App.Tip.Target, Hit::FileName { .. }) {
+        let Margin = Padding * 2.0 + 8.0;
+        App.Draw.LayoutName(&Wide, Preferred, App.Width - Margin, App.Height - Margin, false)
+    } else {
+        None
+    };
+    let (Width, Height) = match &Name {
+        Some(Layout) => (Layout.Width, Layout.Height),
+        None => (Preferred, App.Draw.WrappedHeight(&Wide, Preferred, false)),
+    };
     let BoxWidth = Width + Padding * 2.0;
     let BoxHeight = Height + Padding * 2.0;
     let mut Left = App.Pointer.X + 14.0;
@@ -309,7 +332,11 @@ pub fn Draw(App: &mut App) {
     App.Draw.FillRounded(Rect::New(Box.Left + 1.0, Box.Top + 2.0, Box.Width(), Box.Height()), 6.0, Colors.Scrim);
     App.Draw.FillRounded(Box, 6.0, Colors.Raised);
     App.Draw.StrokeRounded(Box, 6.0, Colors.BorderStrong, 1.0);
-    App.Draw.Wrapped(&Wide, Rect::New(Box.Left + Padding, Box.Top + Padding, Width, Height + 4.0), Colors.Text, false);
+    if let Some(Layout) = Name {
+        App.Draw.DrawName(&Layout, Box.Left + Padding, Box.Top + Padding, Colors.Text);
+    } else {
+        App.Draw.Wrapped(&Wide, Rect::New(Box.Left + Padding, Box.Top + Padding, Width, Height + 4.0), Colors.Text, false);
+    }
 }
 
 #[cfg(test)]

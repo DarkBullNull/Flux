@@ -258,6 +258,13 @@ impl App {
             Notification::Finished { Identifier, Summary } => {
                 self.Operations.retain(|Running| Running.Identifier != Identifier);
                 self.Collisions.retain(|(Owner, _)| *Owner != Identifier);
+                let Folders = Summary.Created.iter()
+                    .chain(&Summary.Removed)
+                    .chain(&Summary.Replaced)
+                    .chain(Summary.Moved.iter().flat_map(|(Source, Destination)| [Source, Destination]))
+                    .filter_map(|Item| Item.parent())
+                    .collect();
+                self.Media.FoldersChanged(Folders);
                 if let Some(Overlay::Prompt(Current)) = &self.Overlay {
                     if matches!(Current.Purpose, PromptPurpose::Collision(Owner) if Owner == Identifier) {
                         self.CloseOverlay();

@@ -34,6 +34,7 @@ pub enum MenuAction {
     Terminal(Terminal),
     CurrentTerminal(Terminal),
     MoreOptions,
+    SystemProperties,
     CopyDirectory,
     ExplorerHere,
     RevealInExplorer,
@@ -290,7 +291,11 @@ impl App {
             Entries.push(MenuEntry::Group("Modules", 0xE74C, Modules));
         }
         Entries.push(MenuEntry::Separator());
-        Entries.push(Run(self, "Properties", 0xE946, Command::Properties));
+        Entries.push(if matches!(Tab.Location, Location::Computer) {
+            MenuEntry::Item("Properties", 0xE946, MenuAction::SystemProperties)
+        } else {
+            Run(self, "Properties", 0xE946, Command::Properties)
+        });
         if InFolder {
             Entries.push(MenuEntry::Item("Show more options", 0xE712, MenuAction::MoreOptions));
         }
@@ -476,6 +481,7 @@ impl App {
                     }
                 }
             }
+            MenuAction::SystemProperties => self.Deferred.push(Deferred::SystemProperties),
             MenuAction::MoreOptions => {
                 if let MenuPurpose::Context { Pane, Items, Background, ScreenX, ScreenY } = Purpose {
                     self.Deferred.push(Deferred::ContextMenu { Pane, Items, Background, X: ScreenX, Y: ScreenY });

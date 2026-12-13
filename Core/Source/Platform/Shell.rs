@@ -14,7 +14,7 @@ use windows::Win32::UI::Shell::{
     SHOP_FILEPATH, SHObjectProperties, SHOpenWithDialog, SHParseDisplayName, SIGDN_FILESYSPATH, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{GUID, PCWSTR};
+use windows::core::{GUID, PCWSTR, w};
 
 pub struct OwnedPidl(pub *mut ITEMIDLIST);
 
@@ -59,29 +59,40 @@ pub fn ShellItem(Item: &Path) -> Option<IShellItem> {
     unsafe { SHCreateItemFromParsingName(PCWSTR(Wide.as_ptr()), None) }.ok()
 }
 
-fn Execute(Window: HWND, Item: &Path, Verb: Option<&str>) -> Result<(), String> {
-    let File = ShellPath(Item);
-    let Directory = Item.parent().map(ShellPath);
-    let VerbWide = Verb.map(WideString);
+fn Execute(Window: HWND, Options: SHELLEXECUTEINFOW) -> Result<(), String> {
     let mut Info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI,
+        fMask: Options.fMask | SEE_MASK_FLAG_NO_UI,
         hwnd: Window,
-        lpVerb: VerbWide.as_ref().map(|Text| PCWSTR(Text.as_ptr())).unwrap_or(PCWSTR::null()),
-        lpFile: PCWSTR(File.as_ptr()),
-        lpDirectory: Directory.as_ref().map(|Text| PCWSTR(Text.as_ptr())).unwrap_or(PCWSTR::null()),
         nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
+        ..Options
     };
     unsafe { ShellExecuteExW(&mut Info) }.map_err(|Error| Error.message())
 }
 
+fn ExecuteItem(Window: HWND, Item: &Path, Verb: Option<&str>) -> Result<(), String> {
+    let File = ShellPath(Item);
+    let Directory = Item.parent().map(ShellPath);
+    let VerbWide = Verb.map(WideString);
+    Execute(Window, SHELLEXECUTEINFOW {
+        fMask: SEE_MASK_INVOKEIDLIST,
+        lpVerb: VerbWide.as_ref().map(|Text| PCWSTR(Text.as_ptr())).unwrap_or(PCWSTR::null()),
+        lpFile: PCWSTR(File.as_ptr()),
+        lpDirectory: Directory.as_ref().map(|Text| PCWSTR(Text.as_ptr())).unwrap_or(PCWSTR::null()),
+        ..Default::default()
+    })
+}
+
 pub fn OpenItem(Window: HWND, Item: &Path) -> Result<(), String> {
-    Execute(Window, Item, None)
+    ExecuteItem(Window, Item, None)
 }
 
 pub fn RunAsAdministrator(Window: HWND, Item: &Path) -> Result<(), String> {
-    Execute(Window, Item, Some("runas"))
+    ExecuteItem(Window, Item, Some("runas"))
+}
+
+pub fn ShowSystemProperties(Window: HWND) -> Result<(), String> {
+    Execute(Window, SHELLEXECUTEINFOW { lpVerb: w!("open"), lpFile: w!("ms-settings:about"), ..Default::default() })
 }
 
 pub fn OpenWithDialog(Window: HWND, Item: &Path) -> Result<(), String> {

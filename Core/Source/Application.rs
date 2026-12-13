@@ -92,6 +92,7 @@ pub enum Deferred {
     ContextMenu { Pane: usize, Items: Vec<PathBuf>, Background: Option<PathBuf>, X: i32, Y: i32 },
     StartDrag { Items: Vec<PathBuf> },
     Properties(Vec<PathBuf>),
+    SystemProperties,
     OpenWith(PathBuf),
     Open(PathBuf),
     RunAs(PathBuf),
@@ -257,6 +258,11 @@ fn RunDeferred(Window: HWND) {
                 Deferred::Properties(Items) => {
                     if let Err(Message) = Platform::Shell::ShowProperties(Window, &Items) {
                         WithApp(|App| App.Fail("Properties", &Message));
+                    }
+                }
+                Deferred::SystemProperties => {
+                    if let Err(Message) = Platform::Shell::ShowSystemProperties(Window) {
+                        WithApp(|App| App.Fail("Could not open system properties", &Message));
                     }
                 }
                 Deferred::OpenWith(Item) => {

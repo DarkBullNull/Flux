@@ -684,12 +684,11 @@ fn Step(Entries: &[MenuEntry], From: Option<usize>, Forward: bool) -> Option<usi
     None
 }
 
-pub fn Activate(App: &mut App, Level: u8, Index: usize) {
+pub fn Activate(App: &mut App, Level: usize, Index: usize, SelectFirst: bool) {
     let Some(Overlay::Menu(State)) = &mut App.Overlay else { return };
-    let Level = Level as usize;
     let Some(Entry) = State.Level(Level).get(Index).cloned().filter(|Entry| Entry.Enabled && !Entry.IsSeparator()) else { return };
     if !Entry.Children.is_empty() {
-        State.OpenAt(Level, Index, true);
+        State.OpenAt(Level, Index, SelectFirst);
         return;
     }
     let Some(Action) = Entry.Action else { return };
@@ -727,7 +726,7 @@ pub fn MenuKey(App: &mut App, Key: u16) -> bool {
         }
         Key if Key == VK_RETURN.0 || Key == VK_SPACE.0 => {
             if let Some(Index) = Current {
-                Activate(App, Depth as u8, Index);
+                Activate(App, Depth, Index, true);
             }
         }
         _ => {}

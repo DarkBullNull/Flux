@@ -125,6 +125,8 @@ pub enum Hit {
     SidebarArea,
     Inspector,
     InspectorAction(u8),
+    PreviewTrack,
+    PreviewThumb,
     PaletteRow(u32),
     PaletteInput,
     PromptButton(u8),

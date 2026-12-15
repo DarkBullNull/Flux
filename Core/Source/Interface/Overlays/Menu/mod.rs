@@ -36,6 +36,7 @@ pub enum MenuAction {
     Terminal(Terminal),
     CurrentTerminal(Terminal),
     MoreOptions,
+    SystemProperties,
     CopyDirectory,
     ExplorerHere,
     RevealInExplorer,
@@ -384,7 +385,11 @@ impl App {
             Entries.push(MenuEntry::Group("Modules", 0xE74C, Modules));
         }
         Entries.push(MenuEntry::Separator());
-        Entries.push(Run(self, "Properties", 0xE946, Command::Properties));
+        Entries.push(if matches!(Tab.Location, Location::Computer) {
+            MenuEntry::Item("Properties", 0xE946, MenuAction::SystemProperties)
+        } else {
+            Run(self, "Properties", 0xE946, Command::Properties)
+        });
         if InFolder {
             Entries.push(MenuEntry::Item("Show more options", 0xE712, MenuAction::MoreOptions));
         }
@@ -517,6 +522,10 @@ impl App {
             self.ActivePane = *Pane;
         }
         match Action {
+            MenuAction::Run(Command::Properties) => match Purpose {
+                MenuPurpose::Context { Background: Some(Folder), .. } => self.Deferred.push(Deferred::Properties(vec![Folder])),
+                _ => self.Execute(Command::Properties),
+            },
             MenuAction::Run(Item) => self.Execute(Item),
             MenuAction::Sort(Key) => {
                 let Pane = self.ActivePane;
@@ -566,6 +575,7 @@ impl App {
                     }
                 }
             }
+            MenuAction::SystemProperties => self.Deferred.push(Deferred::SystemProperties),
             MenuAction::MoreOptions => {
                 if let MenuPurpose::Context { Pane, Items, Background, ScreenX, ScreenY } = Purpose {
                     self.Deferred.push(Deferred::ContextMenu { Pane, Items, Background, X: ScreenX, Y: ScreenY });
@@ -856,12 +866,11 @@ fn Step(Entries: &[MenuEntry], From: Option<usize>, Forward: bool) -> Option<usi
     None
 }
 
-pub fn Activate(App: &mut App, Level: u8, Index: usize) {
+pub fn Activate(App: &mut App, Level: usize, Index: usize, SelectFirst: bool) {
     let Some(Overlay::Menu(State)) = &mut App.Overlay else { return };
-    let Level = Level as usize;
     let Some(Entry) = State.Level(Level).get(Index).cloned().filter(|Entry| Entry.Enabled && !Entry.IsSeparator()) else { return };
     if !Entry.Children.is_empty() {
-        State.OpenAt(Level, Index, true);
+        State.OpenAt(Level, Index, SelectFirst);
         return;
     }
     let Some(Action) = Entry.Action else { return };
@@ -901,7 +910,7 @@ pub fn MenuKey(App: &mut App, Key: u16) -> bool {
         }
         Key if Key == VK_RETURN.0 || Key == VK_SPACE.0 => {
             if let Some(Index) = Current {
-                Activate(App, Depth as u8, Index);
+                Activate(App, Depth, Index, true);
             }
         }
         _ => {}

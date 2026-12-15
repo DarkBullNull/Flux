@@ -555,7 +555,9 @@ pub fn DrawFileView(App: &mut App, Pane: usize, Area: Rect) {
     if Focused && !DriveListing && RenameIndex.is_none() {
         App.Hits.Names[Pane].Expanded = ExpandName(App, Pane, &Shape, First, Last);
     }
-    let Hovered = if matches!(App.Pointer.Drag, DragState::Idle) && Rows.Contains(App.Pointer.X, App.Pointer.Y) && App.Overlay.is_none() {
+    let Hovered = if matches!(App.Pointer.Drag, DragState::Idle) && Rows.Contains(App.Pointer.X, App.Pointer.Y)
+        && App.Overlay.is_none() && !App.Pointer.Hover.InSearchPanel()
+    {
         HitItem(App, Pane, App.Pointer.X, App.Pointer.Y)
     } else {
         None

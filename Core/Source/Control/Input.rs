@@ -80,17 +80,25 @@ impl App {
                 }
             }
             Focus::Filter => {
+                if !Control && !Alt && !Shift && self.SuggestionKey(Key) {
+                    self.Invalidate();
+                    return true;
+                }
                 let Window = self.Window;
                 let Outcome = self.TabMut(Pane).Filter.HandleKey(Key, Control, Shift, Window);
                 match Outcome {
-                    EditOutcome::Changed => self.ApplyFilter(Pane),
-                    EditOutcome::Submit => self.StartSearch(Pane),
+                    EditOutcome::Changed => self.ApplyFilter(Pane, true),
+                    EditOutcome::Submit => {
+                        self.Suggestions.Close();
+                        self.StartSearch(Pane);
+                    }
                     EditOutcome::Cancel => {
+                        self.Suggestions.Close();
                         if self.Tab(Pane).Filter.IsEmpty() {
                             self.Focus = Focus::List;
                         } else {
                             self.TabMut(Pane).Filter.Clear();
-                            self.ApplyFilter(Pane);
+                            self.ApplyFilter(Pane, false);
                         }
                     }
                     EditOutcome::Unhandled if Key == VK_DOWN.0 => self.Focus = Focus::List,
@@ -130,7 +138,7 @@ impl App {
             if Item == Command::ClearSelection && self.Tab(Pane).SelectedCount == 0 {
                 if !self.Tab(Pane).Filter.IsEmpty() {
                     self.TabMut(Pane).Filter.Clear();
-                    self.ApplyFilter(Pane);
+                    self.ApplyFilter(Pane, false);
                 }
                 return true;
             }
@@ -275,7 +283,7 @@ impl App {
             }
             Focus::Filter => {
                 if self.TabMut(Pane).Filter.HandleChar(Unit) == EditOutcome::Changed {
-                    self.ApplyFilter(Pane);
+                    self.ApplyFilter(Pane, true);
                 }
             }
             Focus::List => self.TypeAhead(Pane, Unit),
@@ -360,7 +368,8 @@ impl App {
             self.Panes[Editing].Completions.clear();
             self.Focus = Focus::List;
         }
-        if self.Focus == Focus::Filter && !matches!(Target, Hit::Filter { .. }) && self.Overlay.is_none() {
+        if self.Focus == Focus::Filter && !matches!(Target, Hit::Filter { .. }) && !Target.InSearchPanel() && self.Overlay.is_none() {
+            self.Suggestions.Close();
             self.Focus = Focus::List;
         }
         Platform::Capture(self.Window);
@@ -404,10 +413,14 @@ impl App {
             }
             (0, Hit::Filter { Pane: FilterPane }) => {
                 self.Focus = Focus::Filter;
+                self.ShowSearchSuggestions();
                 let Draw = &self.Draw;
                 let Edit = &mut self.Panes[FilterPane as usize].CurrentMut().Filter;
                 if Double { Edit.SelectWordAt(Draw, Area, X) } else { Edit.ClickAt(Draw, Area, X, Shift) }
                 self.Pointer.Drag = DragState::Text { Target };
+            }
+            (0, Hit::SearchSuggestion(_) | Hit::ClearSearchHistory) => {
+                self.Pointer.Drag = DragState::Search { Target };
             }
             (0, Hit::PaletteInput) | (0, Hit::PromptInput) => {
                 crate::Interface::Overlays::OverlayClick(self, Target, Area, X, Shift);
@@ -578,6 +591,7 @@ impl App {
                 self.RefreshInspector();
             }
             DragState::Split { .. } | DragState::Column { .. } => self.SaveSettings(),
+            DragState::Search { Target: Owner } if Button == 0 && Target == Owner => self.ClickSuggestion(Target),
             _ => {}
         }
         if Button == 0 && IsButtonHit(Target) && Target == Pressed {
@@ -626,7 +640,7 @@ impl App {
             Hit::FilterClear { Pane } => {
                 let Pane = Pane as usize;
                 self.TabMut(Pane).Filter.Clear();
-                self.ApplyFilter(Pane);
+                self.ApplyFilter(Pane, false);
                 if let Location::Search { Root, .. } = self.Tab(Pane).Location.clone() {
                     self.Navigate(Pane, Location::Directory(Root));
                 }
@@ -711,7 +725,7 @@ impl App {
             Repaint = true;
         }
         match self.Pointer.Drag.clone() {
-            DragState::Idle | DragState::PreviewTrack => {}
+            DragState::Idle | DragState::PreviewTrack | DragState::Search { .. } => {}
             DragState::Pending { Pane, X: StartX, Y: StartY, .. } => {
                 if !Platform::KeyDown(0x01) {
                     self.Pointer.Drag = DragState::Idle;
@@ -815,6 +829,13 @@ impl App {
             return;
         }
         match Target {
+            Target if Target.InSearchPanel() => {
+                self.Suggestions.Selected = None;
+                let Steps = (Delta / 120.0 * 3.0).round() as isize;
+                self.Suggestions.First = self.Suggestions.First.saturating_add_signed(-Steps);
+                self.Invalidate();
+                return;
+            }
             Hit::List { Pane } | Hit::ScrollThumb { Pane } | Hit::ScrollTrack { Pane } | Hit::Header { Pane, .. } => {
                 let Pane = Pane as usize;
                 if Control {

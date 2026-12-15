@@ -1,5 +1,6 @@
 pub mod Inspector;
 pub mod Menu;
+mod Search;
 pub mod Tips;
 
 use super::Widgets::{EditOutcome, LineEdit};
@@ -693,6 +694,7 @@ fn DrawModules(App: &mut App, Window: Rect) {
 
 pub fn DrawOverlay(App: &mut App) {
     DrawCompletions(App);
+    Search::Draw(App);
     let Kind = match &App.Overlay {
         None => 0u64,
         Some(Overlay::Palette(_)) => 1,

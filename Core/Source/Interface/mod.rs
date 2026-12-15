@@ -23,7 +23,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::{BOOL, HSTRING};
@@ -117,6 +117,7 @@ pub enum Hit {
     Header { Pane: u8, Column: u8 },
     HeaderResize { Pane: u8, Column: u8 },
     List { Pane: u8 },
+    FileName { Pane: u8, Token: u64, Index: u32 },
     ScrollThumb { Pane: u8 },
     ScrollTrack { Pane: u8 },
     Split(Splitter),
@@ -151,11 +152,13 @@ pub enum CursorShape {
 #[derive(Default)]
 pub struct HitList {
     Items: Vec<(Rect, Hit)>,
+    pub Names: [FileView::NameHits; 2],
 }
 
 impl HitList {
     pub fn Clear(&mut self) {
         self.Items.clear();
+        self.Names = Default::default();
     }
 
     pub fn Push(&mut self, Area: Rect, Target: Hit) {
@@ -200,6 +203,12 @@ pub enum Align {
     Left,
     Center,
     Right,
+}
+
+pub struct NameLayout {
+    Layout: IDWriteTextLayout,
+    pub Width: f32,
+    pub Height: f32,
 }
 
 pub struct Renderer {
@@ -565,6 +574,32 @@ impl Renderer {
 
     fn Layout(&self, Text: &[u16], Format: &IDWriteTextFormat, Width: f32) -> Option<IDWriteTextLayout> {
         unsafe { self.Write.CreateTextLayout(Text, Format, Width.max(1.0), 100000.0) }.ok()
+    }
+
+    pub fn LayoutName(&self, Name: &[u16], Preferred: f32, MaxWidth: f32, MaxHeight: f32, Centered: bool) -> Option<NameLayout> {
+        let mut Width = Preferred.min(MaxWidth).max(1.0);
+        let Layout = self.Layout(Name, self.WrapFormat.as_ref()?, Width)?;
+        let mut Metrics = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            Layout.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK).ok()?;
+            if Centered {
+                Layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER).ok()?;
+            }
+            Layout.GetMetrics(&mut Metrics).ok()?;
+            if Metrics.height.ceil() > MaxHeight && Width < MaxWidth {
+                Width = MaxWidth;
+                Layout.SetMaxWidth(Width).ok()?;
+                Layout.GetMetrics(&mut Metrics).ok()?;
+            }
+        }
+        Some(NameLayout { Layout, Width, Height: Metrics.height.ceil() })
+    }
+
+    pub fn DrawName(&self, Name: &NameLayout, X: f32, Y: f32, Value: Color) {
+        if let Some((Target, Brush)) = self.Paint(Value) {
+            let Origin = windows_numerics::Vector2 { X, Y };
+            unsafe { Target.DrawTextLayout(Origin, &Name.Layout, Brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) };
+        }
     }
 
     pub fn Measure(&self, Text: &[u16], Kind: Style) -> f32 {

@@ -5,8 +5,10 @@ pub mod Overlays;
 pub mod Theme;
 pub mod Widgets;
 
+use crate::Application::App;
 use crate::Control::Commands::Command;
 use Theme::{Color, Metrics};
+use Widgets::Motion::Channel;
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
@@ -671,6 +673,73 @@ impl Renderer {
     pub fn PopClip(&self) {
         if let Some(Target) = &self.Target {
             unsafe { Target.PopAxisAlignedClip() };
+        }
+    }
+}
+
+impl App {
+    pub(crate) fn Compose(&mut self) {
+        let Sizes = self.Theme.Sizes.clone();
+        let mut Area = Rect::New(0.0, 0.0, self.Width, self.Height);
+        let Title = Area.TakeTop(Sizes.TitleHeight);
+        let Status = Area.TakeBottom(Sizes.StatusHeight);
+        Chrome::DrawTitleBar(self, Title);
+        Chrome::DrawStatusBar(self, Status);
+        let SidebarShown = self.Motion.Watch(Channel::Sidebar, self.Settings.ShowSidebar as u64, 180, false);
+        let SidebarFraction = if self.Settings.ShowSidebar { SidebarShown } else { 1.0 - SidebarShown };
+        if SidebarFraction > 0.01 && Area.Width() > 420.0 {
+            let Width = self.Settings.SidebarWidth.min(Area.Width() * 0.45);
+            let Visible = (Width * SidebarFraction).round();
+            let Bar = Area.TakeLeft(Visible);
+            self.Draw.PushClip(Bar);
+            Chrome::Sidebar::DrawSidebar(self, Rect { Left: Bar.Right - Width, ..Bar });
+            self.Draw.PopClip();
+            self.Draw.VerticalLine(Bar.Right - 0.5, Bar.Top, Bar.Bottom, self.Theme.Colors.Border);
+            if self.Settings.ShowSidebar {
+                self.Hits.Push(Rect::New(Bar.Right - 2.0, Bar.Top, Sizes.SplitterWidth, Bar.Height()), Hit::Split(Splitter::Sidebar));
+            }
+        }
+        let InspectorShown = self.Motion.Watch(Channel::Inspector, self.Settings.ShowInspector as u64, 180, false);
+        let InspectorFraction = if self.Settings.ShowInspector { InspectorShown } else { 1.0 - InspectorShown };
+        if InspectorFraction > 0.01 && Area.Width() > 520.0 {
+            let Width = self.Settings.InspectorWidth.min(Area.Width() * 0.5);
+            let Panel = Area.TakeRight((Width * InspectorFraction).round());
+            self.Draw.PushClip(Panel);
+            Overlays::Inspector::DrawInspector(self, Rect { Right: Panel.Left + Width, ..Panel });
+            self.Draw.PopClip();
+            self.Draw.VerticalLine(Panel.Left, Panel.Top, Panel.Bottom, self.Theme.Colors.Border);
+            if self.Settings.ShowInspector {
+                self.Hits.Push(Rect::New(Panel.Left - 2.0, Panel.Top, Sizes.SplitterWidth, Panel.Height()), Hit::Split(Splitter::Inspector));
+            }
+        }
+        if self.Settings.DualPane {
+            let LeftWidth = (Area.Width() * self.Settings.PaneSplit).round();
+            let mut Left = Area;
+            Left.Right = Area.Left + LeftWidth;
+            let mut Right = Area;
+            Right.Left = Left.Right + 1.0;
+            self.DrawPane(0, Left);
+            self.DrawPane(1, Right);
+            self.Draw.Fill(Rect::New(Left.Right, Area.Top, 1.0, Area.Height()), self.Theme.Colors.BorderStrong);
+            self.Hits.Push(Rect::New(Left.Right - 2.0, Area.Top, Sizes.SplitterWidth, Area.Height()), Hit::Split(Splitter::Panes));
+        } else {
+            self.DrawPane(0, Area);
+            self.ViewAreas[1] = Rect::default();
+        }
+        FileView::DrawExpandedName(self);
+        Chrome::Tabs::DrawFloating(self);
+        Overlays::DrawOverlay(self);
+        Overlays::Tips::Draw(self);
+    }
+
+    fn DrawPane(&mut self, Pane: usize, Area: Rect) {
+        let mut Remaining = Area;
+        let Header = Remaining.TakeTop(self.Theme.Sizes.TabHeight + self.Theme.Sizes.ToolbarHeight);
+        Chrome::DrawPaneHeader(self, Pane, Header);
+        self.ViewAreas[Pane] = Remaining;
+        FileView::DrawFileView(self, Pane, Remaining);
+        if self.Settings.DualPane && Pane == self.ActivePane {
+            self.Draw.Fill(Rect::New(Area.Left, Area.Top, Area.Width(), 2.0), self.Theme.Colors.Accent);
         }
     }
 }

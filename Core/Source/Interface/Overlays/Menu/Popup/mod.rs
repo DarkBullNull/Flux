@@ -6,6 +6,22 @@ use windows::Win32::Foundation::{E_FAIL, RECT};
 use windows::core::{Error, Result};
 
 impl MenuState {
+    pub fn Rescale(&mut self, Ratio: f32, Dpi: f32) {
+        self.X *= Ratio;
+        self.Y *= Ratio;
+        for Level in &mut self.Selected {
+            if let Some(Area) = &mut Level.WorkArea {
+                Area.Left *= Ratio;
+                Area.Top *= Ratio;
+                Area.Right *= Ratio;
+                Area.Bottom *= Ratio;
+            }
+            for Surface in Level.Window.iter_mut().chain(&mut Level.Tip) {
+                Surface.Draw.SetDpi(Dpi);
+            }
+        }
+    }
+
     pub fn TipBounds(&self) -> Option<Rect> {
         self.Selected.first()?.WorkArea
     }

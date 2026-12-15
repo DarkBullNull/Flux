@@ -18,7 +18,7 @@ use crate::Interface::Overlays::Inspector::{InspectorState, PreviewContent};
 use crate::Interface::Overlays::Overlay;
 use crate::Interface::Theme::Theme;
 use crate::Interface::Widgets::LineEdit;
-use crate::Interface::Widgets::Motion::{Channel, Motion};
+use crate::Interface::Widgets::Motion::Motion;
 use crate::Interface::{Hit, HitList, Rect, Renderer, Splitter};
 use crate::Platform;
 use crate::Platform::Clipboard::DragDrop::DropRequest;
@@ -672,8 +672,11 @@ impl App {
                 self.OnWheel(Delta, Message == WM_MOUSEHWHEEL, CursorX as f32 / Scale, CursorY as f32 / Scale);
                 Some(LRESULT(0))
             }
-            WM_CANCELMODE | WM_KILLFOCUS if matches!(self.Pointer.Drag, DragState::TabMove(_)) => {
-                self.EndTabDrag();
+            WM_CANCELMODE | WM_KILLFOCUS => {
+                self.ShortcutScanCode = None;
+                if matches!(self.Pointer.Drag, DragState::TabMove(_)) {
+                    self.EndTabDrag();
+                }
                 None
             }
             WM_CAPTURECHANGED => {
@@ -699,7 +702,7 @@ impl App {
                 let Handled = self.OnKeyDown(WParameter.0 as u16, ScanCode());
                 if Handled { Some(LRESULT(0)) } else { None }
             }
-            WM_KEYUP | WM_SYSKEYUP | WM_KILLFOCUS => {
+            WM_KEYUP | WM_SYSKEYUP => {
                 self.ShortcutScanCode = None;
                 None
             }
@@ -838,71 +841,6 @@ impl App {
             self.BenchStep();
         }
         self.EnsureScrollTimer();
-    }
-
-    fn Compose(&mut self) {
-        let Sizes = self.Theme.Sizes.clone();
-        let mut Area = Rect::New(0.0, 0.0, self.Width, self.Height);
-        let Title = Area.TakeTop(Sizes.TitleHeight);
-        let Status = Area.TakeBottom(Sizes.StatusHeight);
-        crate::Interface::Chrome::DrawTitleBar(self, Title);
-        crate::Interface::Chrome::DrawStatusBar(self, Status);
-        let SidebarShown = self.Motion.Watch(Channel::Sidebar, self.Settings.ShowSidebar as u64, 180, false);
-        let SidebarFraction = if self.Settings.ShowSidebar { SidebarShown } else { 1.0 - SidebarShown };
-        if SidebarFraction > 0.01 && Area.Width() > 420.0 {
-            let Width = self.Settings.SidebarWidth.min(Area.Width() * 0.45);
-            let Visible = (Width * SidebarFraction).round();
-            let Bar = Area.TakeLeft(Visible);
-            self.Draw.PushClip(Bar);
-            crate::Interface::Chrome::Sidebar::DrawSidebar(self, Rect { Left: Bar.Right - Width, ..Bar });
-            self.Draw.PopClip();
-            self.Draw.VerticalLine(Bar.Right - 0.5, Bar.Top, Bar.Bottom, self.Theme.Colors.Border);
-            if self.Settings.ShowSidebar {
-                self.Hits.Push(Rect::New(Bar.Right - 2.0, Bar.Top, Sizes.SplitterWidth, Bar.Height()), Hit::Split(Splitter::Sidebar));
-            }
-        }
-        let InspectorShown = self.Motion.Watch(Channel::Inspector, self.Settings.ShowInspector as u64, 180, false);
-        let InspectorFraction = if self.Settings.ShowInspector { InspectorShown } else { 1.0 - InspectorShown };
-        if InspectorFraction > 0.01 && Area.Width() > 520.0 {
-            let Width = self.Settings.InspectorWidth.min(Area.Width() * 0.5);
-            let Panel = Area.TakeRight((Width * InspectorFraction).round());
-            self.Draw.PushClip(Panel);
-            crate::Interface::Overlays::Inspector::DrawInspector(self, Rect { Right: Panel.Left + Width, ..Panel });
-            self.Draw.PopClip();
-            self.Draw.VerticalLine(Panel.Left, Panel.Top, Panel.Bottom, self.Theme.Colors.Border);
-            if self.Settings.ShowInspector {
-                self.Hits.Push(Rect::New(Panel.Left - 2.0, Panel.Top, Sizes.SplitterWidth, Panel.Height()), Hit::Split(Splitter::Inspector));
-            }
-        }
-        if self.Settings.DualPane {
-            let LeftWidth = (Area.Width() * self.Settings.PaneSplit).round();
-            let mut Left = Area;
-            Left.Right = Area.Left + LeftWidth;
-            let mut Right = Area;
-            Right.Left = Left.Right + 1.0;
-            self.DrawPane(0, Left);
-            self.DrawPane(1, Right);
-            self.Draw.Fill(Rect::New(Left.Right, Area.Top, 1.0, Area.Height()), self.Theme.Colors.BorderStrong);
-            self.Hits.Push(Rect::New(Left.Right - 2.0, Area.Top, Sizes.SplitterWidth, Area.Height()), Hit::Split(Splitter::Panes));
-        } else {
-            self.DrawPane(0, Area);
-            self.ViewAreas[1] = Rect::default();
-        }
-        crate::Interface::FileView::DrawExpandedName(self);
-        crate::Interface::Chrome::Tabs::DrawFloating(self);
-        crate::Interface::Overlays::DrawOverlay(self);
-        crate::Interface::Overlays::Tips::Draw(self);
-    }
-
-    fn DrawPane(&mut self, Pane: usize, Area: Rect) {
-        let mut Remaining = Area;
-        let Header = Remaining.TakeTop(self.Theme.Sizes.TabHeight + self.Theme.Sizes.ToolbarHeight);
-        crate::Interface::Chrome::DrawPaneHeader(self, Pane, Header);
-        self.ViewAreas[Pane] = Remaining;
-        crate::Interface::FileView::DrawFileView(self, Pane, Remaining);
-        if self.Settings.DualPane && Pane == self.ActivePane {
-            self.Draw.Fill(Rect::New(Area.Left, Area.Top, Area.Width(), 2.0), self.Theme.Colors.Accent);
-        }
     }
 
     fn ProcessEvents(&mut self) {

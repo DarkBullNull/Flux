@@ -31,8 +31,7 @@ impl App {
         self.Pointer.Y *= Ratio;
         self.Pointer.Hover = Hit::Nothing;
         if let Some(Overlay::Menu(Menu)) = &mut self.Overlay {
-            Menu.X *= Ratio;
-            Menu.Y *= Ratio;
+            Menu.Rescale(Ratio, Dpi);
         }
     }
 

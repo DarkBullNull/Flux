@@ -738,17 +738,17 @@ impl App {
                     Repaint = true;
                 }
             }
+            DragState::MenuThumb { Level, Grab } => {
+                if let Some(crate::Interface::Overlays::Overlay::Menu(State)) = &mut self.Overlay {
+                    Repaint = State.DragScrollbar(Level, Y - Grab);
+                }
+            }
             DragState::Thumb { Pane, Grab } => {
                 if let Some(Track) = FileView::TrackArea(self, Pane) {
                     let (Content, Viewport) = FileView::Extents(self, Pane);
                     let Offset = OffsetForThumb(Track, Y - Grab, Content, Viewport);
                     self.TabMut(Pane).Scroll.Jump(Offset);
                     Repaint = true;
-                }
-            }
-            DragState::MenuThumb { Level, Grab } => {
-                if let Some(crate::Interface::Overlays::Overlay::Menu(State)) = &mut self.Overlay {
-                    Repaint = State.DragScrollbar(Level, Y - Grab);
                 }
             }
             DragState::Text { Target: Owner } => {

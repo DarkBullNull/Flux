@@ -24,7 +24,9 @@ impl MenuState {
         if let Some(Tip) = &mut Root.Tip {
             let Draw = Tip.Begin(App, Area, 6.0)?;
             Draw.StrokeRounded(Area.Inset(0.5, 0.5), 6.0, App.Theme.Colors.BorderStrong, 1.0);
-            Draw.Wrapped(Text, Area.Inset(Padding, Padding), App.Theme.Colors.Text, false);
+            if let Some(Format) = &Draw.WrapFormat {
+                Draw.PaintWrapped(Text, Format, Area.Inset(Padding, Padding), App.Theme.Colors.Text);
+            }
             Tip.Present()?;
         }
         Ok(())

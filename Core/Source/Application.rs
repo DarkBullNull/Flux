@@ -84,8 +84,8 @@ pub enum DragState {
     Split { Kind: Splitter, StartX: f32, StartValue: f32 },
     Column { Column: usize, StartX: f32, StartWidth: f32 },
     TabMove { Pane: usize, Index: usize, StartX: f32, Moved: bool },
-    Thumb { Pane: usize, Grab: f32 },
     MenuThumb { Level: usize, Grab: f32 },
+    Thumb { Pane: usize, Grab: f32 },
     Text { Target: Hit },
 }
 

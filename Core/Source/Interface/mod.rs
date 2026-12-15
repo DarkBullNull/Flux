@@ -539,13 +539,17 @@ impl Renderer {
         if Text.is_empty() {
             return 0.0;
         }
+        self.PaintWrapped(Text, Format, Area, Value);
+        Height
+    }
+
+    fn PaintWrapped(&self, Text: &[u16], Format: &IDWriteTextFormat, Area: Rect, Value: Color) {
         let Native = Area.Native();
         if let Some((Target, Brush)) = self.Paint(Value) {
             unsafe { Target.DrawText(Text, Format, &Native, Brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) };
             #[cfg(test)]
             crate::Application::TooltipWindowTest::Painted.set(Some(String::from_utf16_lossy(Text)));
         }
-        Height
     }
 
     pub fn WrappedHeight(&self, Text: &[u16], Width: f32, Monospace: bool) -> f32 {

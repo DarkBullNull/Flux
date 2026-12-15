@@ -1,3 +1,4 @@
+mod Collisions;
 mod Recycle;
 mod Shred;
 
@@ -46,13 +47,16 @@ pub enum Request {
 }
 
 impl Request {
+    pub fn IsRename(&self) -> bool {
+        matches!(self, Request::MovePairs(Pairs) if Pairs.iter().all(|(From, To)| SameParent(From, To)))
+    }
+
     pub fn Title(&self) -> String {
         match self {
             Request::CopyInto { Sources, Destination } => format!("Copying {} to {}", Describe(Sources), LeafName(Destination)),
             Request::MoveInto { Sources, Destination } => format!("Moving {} to {}", Describe(Sources), LeafName(Destination)),
             Request::MovePairs(Pairs) => {
-                let Renaming = Pairs.iter().all(|(From, To)| SameParent(From, To));
-                let Verb = if Renaming { "Renaming" } else { "Moving" };
+                let Verb = if self.IsRename() { "Renaming" } else { "Moving" };
                 match Pairs.as_slice() {
                     [(From, _)] => format!("{Verb} {}", LeafName(From)),
                     _ => format!("{Verb} {} items", Pairs.len()),
@@ -85,16 +89,26 @@ fn PairsInto(Sources: &[PathBuf], Destination: &Path) -> Vec<(PathBuf, PathBuf)>
     Sources.iter().map(|Source| (Source.clone(), Destination.join(LeafName(Source)))).collect()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum CollisionChoice {
     Replace,
+    Merge,
     Skip,
     KeepBoth,
+    Rename(String),
     Cancel,
 }
 
 #[derive(Clone, Debug)]
+pub enum CollisionKind {
+    Item,
+    Folders,
+    Rename(String),
+}
+
+#[derive(Clone, Debug)]
 pub struct CollisionQuery {
+    pub Kind: CollisionKind,
     pub Source: PathBuf,
     pub Destination: PathBuf,
     pub SourceSize: u64,
@@ -263,7 +277,7 @@ fn Execute(State: Arc<Shared>, Work: Request, Owner: isize) {
         Removed: Vec::new(),
         Elapsed: Duration::ZERO,
     };
-    let mut Worker = Engine { State: State.clone(), ApplyAll: None, KeepBothAllowed: true, Result: Empty };
+    let mut Worker = Engine { State: State.clone(), ItemChoice: None, FolderChoice: None, KeepBothAllowed: true, Result: Empty };
     let Work = Worker.Result.Request.clone();
     if catch_unwind(AssertUnwindSafe(|| Worker.Run(&Work, Owner))).is_err() {
         Worker.Result.Errors.push((PathBuf::new(), "The operation stopped because of an internal error".to_string()));
@@ -527,7 +541,8 @@ enum Outcome {
 
 struct Engine {
     State: Arc<Shared>,
-    ApplyAll: Option<CollisionChoice>,
+    ItemChoice: Option<CollisionChoice>,
+    FolderChoice: Option<CollisionChoice>,
     KeepBothAllowed: bool,
     Result: Summary,
 }
@@ -584,43 +599,6 @@ impl Engine {
             }
             self.State.Report();
         }
-    }
-
-    fn Ask(&mut self, Source: &Path, Details: &Info, Target: &Path, Existing: &Info) -> CollisionChoice {
-        if let Some(Choice) = self.ApplyAll {
-            return Choice;
-        }
-        let Query = CollisionQuery {
-            Source: Source.to_path_buf(),
-            Destination: Target.to_path_buf(),
-            SourceSize: Details.Size,
-            SourceModified: Details.Modified,
-            DestinationSize: Existing.Size,
-            DestinationModified: Existing.Modified,
-            SourceIsDirectory: Details.IsDirectory(),
-            DestinationIsDirectory: Existing.IsDirectory(),
-        };
-        *Lock(&self.State.Decision) = None;
-        self.State.SetPhase(Phase::WaitingForUser);
-        (self.State.Notify)(Notification::Collision { Identifier: self.State.Identifier, Query });
-        let mut Guard = Lock(&self.State.Decision);
-        let (Choice, ApplyToAll) = loop {
-            if let Some(Answer) = Guard.take() {
-                break Answer;
-            }
-            if self.State.IsCancelled() {
-                break (CollisionChoice::Cancel, false);
-            }
-            Guard = self.State.Wake.wait(Guard).unwrap_or_else(|Poisoned| Poisoned.into_inner());
-        };
-        drop(Guard);
-        self.State.SetPhase(Phase::Working);
-        if Choice == CollisionChoice::Cancel {
-            self.State.Cancelled.store(true, Ordering::Release);
-        } else if ApplyToAll {
-            self.ApplyAll = Some(Choice);
-        }
-        Choice
     }
 
     fn Transfer(&mut self, Pairs: Vec<(PathBuf, PathBuf)>, Moving: bool) {
@@ -710,13 +688,20 @@ impl Engine {
         self.State.SetCurrent(Source);
         let mut Target = Target;
         let mut Present = None;
-        if let Some(Existing) = Inspect(&Target).ok().filter(|_| !SamePath(Source, &Target)) {
-            if Details.IsPlainDirectory() && Existing.IsDirectory() {
-                self.State.AddItems(1);
-                self.Expand(Source, &Target, Mode, Stack);
-                return Outcome::Done { Destination: Target, Replaced: false, Merged: true };
-            }
-            match self.Ask(Source, &Details, &Target, &Existing) {
+        while let Some(Existing) = Inspect(&Target).ok().filter(|_| !SamePath(Source, &Target)) {
+            match self.ResolveCollision(Source, &Details, &Target, &Existing) {
+                CollisionChoice::Rename(Name) => {
+                    Target.set_file_name(Name);
+                    if self.State.IsCancelled() || Target == Source {
+                        return self.SkipItem(&Details);
+                    }
+                    continue;
+                }
+                CollisionChoice::Merge => {
+                    self.State.AddItems(1);
+                    self.Expand(Source, &Target, Mode, Stack);
+                    return Outcome::Done { Destination: Target, Replaced: false, Merged: true };
+                }
                 CollisionChoice::Replace if Existing.IsPlainDirectory() || Details.IsDirectory() != Existing.IsDirectory() => {
                     let Message =
                         if Existing.IsDirectory() { "The existing folder cannot be replaced by this item" } else { "The existing file cannot be replaced by a folder" };
@@ -730,12 +715,12 @@ impl Engine {
                     return self.SkipItem(&Details);
                 }
                 CollisionChoice::KeepBoth => {
-                    let Directory = Target.parent().map(Path::to_path_buf).unwrap_or_default();
-                    let Name = UniqueName(&Directory, &LeafName(&Target), Details.IsDirectory(), &|Candidate: &Path| Exists(Candidate));
-                    Target = Directory.join(Name);
+                    let Some(Name) = self.AvailableName(&Target, Details.IsDirectory()) else { return Outcome::Stopped };
+                    Target.set_file_name(Name);
                 }
                 CollisionChoice::Cancel => return Outcome::Stopped,
             }
+            break;
         }
         let mut Restore = None;
         if let Some(Existing) = Present {

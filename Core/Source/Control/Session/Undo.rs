@@ -11,7 +11,7 @@ pub struct UndoRecord {
 pub enum Purpose {
     Normal,
     Undo(UndoRecord),
-    Redo,
+    Redo(UndoRecord),
 }
 
 #[derive(Default)]

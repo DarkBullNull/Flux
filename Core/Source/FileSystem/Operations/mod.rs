@@ -96,6 +96,7 @@ pub enum CollisionChoice {
     Skip,
     KeepBoth,
     Rename(String),
+    Retry,
     Cancel,
 }
 
@@ -104,6 +105,7 @@ pub enum CollisionKind {
     Item,
     Folders,
     Rename(String),
+    FixedDestination,
 }
 
 #[derive(Clone, Debug)]
@@ -529,8 +531,14 @@ enum Transfer {
     Relocate,
 }
 
+#[derive(Clone, Copy)]
+struct TransferOptions {
+    Mode: Transfer,
+    MergeSubfolders: bool,
+}
+
 enum Step {
-    Item { Source: PathBuf, Details: Info, Target: PathBuf, Mode: Transfer },
+    Item { Source: PathBuf, Details: Info, Target: PathBuf, Options: TransferOptions },
     Close { Directory: PathBuf },
 }
 
@@ -649,14 +657,15 @@ impl Engine {
 
     fn TransferTop(&mut self, Source: &Path, Details: Info, Target: PathBuf, Mode: Transfer) {
         let mut Stack = Vec::new();
-        let Placed = self.ProcessItem(Source, Details, Target, Mode, &mut Stack);
+        let Options = TransferOptions { Mode, MergeSubfolders: false };
+        let Placed = self.ProcessItem(Source, Details, Target, Options, &mut Stack);
         while let Some(Next) = Stack.pop() {
             if self.State.IsCancelled() {
                 break;
             }
             match Next {
-                Step::Item { Source: ChildSource, Details: ChildDetails, Target: ChildTarget, Mode: ChildMode } => {
-                    self.ProcessItem(&ChildSource, ChildDetails, ChildTarget, ChildMode, &mut Stack);
+                Step::Item { Source: ChildSource, Details: ChildDetails, Target: ChildTarget, Options: ChildOptions } => {
+                    self.ProcessItem(&ChildSource, ChildDetails, ChildTarget, ChildOptions, &mut Stack);
                 }
                 Step::Close { Directory } => self.CloseDirectory(&Directory),
             }
@@ -681,7 +690,7 @@ impl Engine {
         Outcome::Stopped
     }
 
-    fn ProcessItem(&mut self, Source: &Path, Details: Info, Target: PathBuf, Mode: Transfer, Stack: &mut Vec<Step>) -> Outcome {
+    fn ProcessItem(&mut self, Source: &Path, Details: Info, Target: PathBuf, Options: TransferOptions, Stack: &mut Vec<Step>) -> Outcome {
         if self.State.IsCancelled() {
             return Outcome::Stopped;
         }
@@ -689,7 +698,8 @@ impl Engine {
         let mut Target = Target;
         let mut Present = None;
         while let Some(Existing) = Inspect(&Target).ok().filter(|_| !SamePath(Source, &Target)) {
-            match self.ResolveCollision(Source, &Details, &Target, &Existing) {
+            match self.ResolveCollision(Source, &Details, &Target, &Existing, Options.MergeSubfolders) {
+                CollisionChoice::Retry => continue,
                 CollisionChoice::Rename(Name) => {
                     Target.set_file_name(Name);
                     if self.State.IsCancelled() || Target == Source {
@@ -699,7 +709,7 @@ impl Engine {
                 }
                 CollisionChoice::Merge => {
                     self.State.AddItems(1);
-                    self.Expand(Source, &Target, Mode, Stack);
+                    self.Expand(Source, &Target, TransferOptions { MergeSubfolders: true, ..Options }, Stack);
                     return Outcome::Done { Destination: Target, Replaced: false, Merged: true };
                 }
                 CollisionChoice::Replace if Existing.IsPlainDirectory() || Details.IsDirectory() != Existing.IsDirectory() => {
@@ -739,15 +749,15 @@ impl Engine {
             }
         }
         let Replacing = Present.is_some();
-        let Attempt = match Mode {
+        let Attempt = match Options.Mode {
             Transfer::Rename => match Rename(Source, &Target, Replacing) {
                 Err(Value) if Value == ERROR_NOT_SAME_DEVICE.0 => {
                     self.ScanTree(Source, &Details, true);
-                    self.Duplicate(Source, &Details, &Target, Transfer::Relocate, Replacing, Stack)
+                    self.Duplicate(Source, &Details, &Target, TransferOptions { Mode: Transfer::Relocate, ..Options }, Replacing, Stack)
                 }
                 Other => Other.map(|()| self.State.AddItems(1)),
             },
-            _ => self.Duplicate(Source, &Details, &Target, Mode, Replacing, Stack),
+            _ => self.Duplicate(Source, &Details, &Target, Options, Replacing, Stack),
         };
         match Attempt {
             Ok(()) => {
@@ -771,14 +781,14 @@ impl Engine {
         }
     }
 
-    fn Expand(&mut self, Source: &Path, Target: &Path, Mode: Transfer, Stack: &mut Vec<Step>) {
-        if Mode != Transfer::Copy {
+    fn Expand(&mut self, Source: &Path, Target: &Path, Options: TransferOptions, Stack: &mut Vec<Step>) {
+        if Options.Mode != Transfer::Copy {
             Stack.push(Step::Close { Directory: Source.to_path_buf() });
         }
         match Children(Source) {
             Ok(Entries) => {
                 for (Name, Child) in Entries.into_iter().rev() {
-                    Stack.push(Step::Item { Source: Source.join(&Name), Details: Child, Target: Target.join(&Name), Mode });
+                    Stack.push(Step::Item { Source: Source.join(&Name), Details: Child, Target: Target.join(&Name), Options });
                 }
             }
             Err(Value) => self.Fail(Source, Value),
@@ -796,7 +806,7 @@ impl Engine {
         }
     }
 
-    fn Duplicate(&mut self, Source: &Path, Details: &Info, Target: &Path, Mode: Transfer, Replacing: bool, Stack: &mut Vec<Step>) -> Result<(), u32> {
+    fn Duplicate(&mut self, Source: &Path, Details: &Info, Target: &Path, Options: TransferOptions, Replacing: bool, Stack: &mut Vec<Step>) -> Result<(), u32> {
         if Details.IsPlainDirectory() {
             let SourceWide = ApiPath(Source);
             let TargetWide = ApiPath(Target);
@@ -807,7 +817,7 @@ impl Engine {
             };
             Created.map_err(|Error| Code(&Error))?;
             self.State.AddItems(1);
-            self.Expand(Source, Target, Mode, Stack);
+            self.Expand(Source, Target, Options, Stack);
             return Ok(());
         }
         if Details.IsLink() && (Details.IsDirectory() || Details.Tag == IO_REPARSE_TAG_SYMLINK) {
@@ -816,7 +826,7 @@ impl Engine {
             self.CopyFile(Source, Details, Target, Replacing)?;
         }
         self.State.AddItems(1);
-        if Mode != Transfer::Copy {
+        if Options.Mode != Transfer::Copy {
             if let Err(Value) = RemoveItem(Source, Details.Attributes) {
                 self.Fail(Source, Value);
             }

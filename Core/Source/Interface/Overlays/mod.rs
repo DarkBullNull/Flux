@@ -48,7 +48,7 @@ pub enum PromptPurpose {
     SecureDelete(Vec<PathBuf>),
     Elevate(PathBuf),
     Collision { Identifier: u64, Folders: bool },
-    RenameConflict(u64),
+    NameConflict(u64),
     ModuleArgument(u32),
     ApproveModule(usize),
     TestCrash,

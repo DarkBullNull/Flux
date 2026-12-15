@@ -1,6 +1,6 @@
 use super::Commands::Command;
 use crate::Application::{App, Deferred, Focus, RenameState};
-use crate::Control::Session::Undo::{Purpose, RecordFor};
+use crate::Control::Session::Undo::Purpose;
 use crate::FileSystem::Enumerate::{self, Exists};
 use crate::FileSystem::Operations::{CollisionChoice, CollisionKind, CollisionQuery, Notification, Operation, Request};
 use crate::FileSystem::{IsSameOrInside, LeafName, Location, SamePath, UniqueName, ValidateName};
@@ -259,34 +259,13 @@ impl App {
                 self.Operations.retain(|Running| Running.Identifier != Identifier);
                 self.Collisions.retain(|(Owner, _)| *Owner != Identifier);
                 if let Some(Overlay::Prompt(Current)) = &self.Overlay {
-                    if matches!(Current.Purpose, PromptPurpose::Collision { Identifier: Owner, .. } | PromptPurpose::RenameConflict(Owner) if Owner == Identifier) {
+                    if matches!(Current.Purpose, PromptPurpose::Collision { Identifier: Owner, .. } | PromptPurpose::NameConflict(Owner) if Owner == Identifier) {
                         self.CloseOverlay();
                     }
                 }
                 let Reason = self.Purposes.remove(&Identifier).unwrap_or(Purpose::Normal);
                 let Failed = !Summary.Errors.is_empty();
-                let CancelledRename = Summary.Cancelled && Summary.Moved.is_empty() && Summary.Request.IsRename();
-                match Reason {
-                    Purpose::Normal => {
-                        if let Some(Record) = RecordFor(&Summary) {
-                            self.Undo.Push(Record);
-                        }
-                    }
-                    Purpose::Undo(Record) => {
-                        if CancelledRename {
-                            self.Undo.PushDone(Record);
-                        } else if !Failed && !Summary.Cancelled {
-                            self.Undo.PushUndone(Record);
-                        }
-                    }
-                    Purpose::Redo(Record) => {
-                        if CancelledRename {
-                            self.Undo.PushUndone(Record);
-                        } else if let Some(Record) = RecordFor(&Summary) {
-                            self.Undo.PushDone(Record);
-                        }
-                    }
-                }
+                self.Undo.Finish(Reason, &Summary);
                 let ArchiveWork = !matches!(&Summary.Request, Request::CreateFolder(Item) | Request::CreateFile(Item) if !crate::FileSystem::InArchive(Item));
                 if ArchiveWork {
                     let Created = Summary.Created.first().cloned();
@@ -432,8 +411,12 @@ impl App {
                     Running.Resolve(Choice, Toggle);
                 }
             }
-            PromptPurpose::RenameConflict(Identifier) => {
-                let Choice = if Button == Some(0) && Value.Input.is_some() {
+            PromptPurpose::NameConflict(Identifier) => {
+                let Choice = if Button != Some(0) {
+                    CollisionChoice::Cancel
+                } else if Value.Input.is_none() {
+                    CollisionChoice::Retry
+                } else {
                     if let Err(Message) = ValidateName(&Input) {
                         Value.Title = "Invalid folder name".to_string();
                         Value.Message = Message.to_string();
@@ -441,8 +424,6 @@ impl App {
                         return;
                     }
                     CollisionChoice::Rename(Input.trim_end_matches([' ', '.']).to_string())
-                } else {
-                    CollisionChoice::Cancel
                 };
                 if let Some(Running) = self.Operations.iter().find(|Running| Running.Identifier == Identifier) {
                     Running.Resolve(Choice, false);
@@ -779,15 +760,15 @@ impl App {
 fn CollisionPrompt(Identifier: u64, Query: &CollisionQuery, AllowRename: bool) -> Prompt {
     let Name = LeafName(&Query.Destination);
     let Folder = Query.Destination.parent().map(|Parent| Parent.display().to_string()).unwrap_or_default();
-    if let CollisionKind::Rename(Suggested) = &Query.Kind {
+    if matches!(Query.Kind, CollisionKind::Rename(_) | CollisionKind::FixedDestination) {
         let Title = if Query.DestinationIsDirectory { "Folder already exists" } else { "File already exists" };
-        let Purpose = PromptPurpose::RenameConflict(Identifier);
-        if AllowRename {
+        let Purpose = PromptPurpose::NameConflict(Identifier);
+        if AllowRename && let CollisionKind::Rename(Suggested) = &Query.Kind {
             let Message = format!("\"{Name}\" already exists in {Folder}.\n\nChoose a different name for \"{}\" to keep both items.", LeafName(&Query.Source));
             return Prompt::New(Title, &Message, &["Rename", "Cancel"], Purpose).WithInput(Suggested);
         }
-        let Message = format!("\"{Name}\" already exists in {Folder}.\n\nFree up that name before retrying the operation.");
-        return Prompt::New(Title, &Message, &["Cancel"], Purpose);
+        let Message = format!("\"{Name}\" already exists in {Folder}.\n\nMove or rename the existing item, then retry.\n\nFrom: {}", Query.Source.display());
+        return Prompt::New(Title, &Message, &["Retry", "Cancel"], Purpose);
     }
     let Describe = |IsDirectory: bool, Size: u64, Modified: i64| {
         if IsDirectory { format!("Folder · modified {}", FormatTime(Modified)) } else { format!("{} · modified {}", FluxSdk::Utilities::FormatSize(Size), FormatTime(Modified)) }
@@ -799,7 +780,7 @@ fn CollisionPrompt(Identifier: u64, Query: &CollisionQuery, AllowRename: bool) -
         Query.Source.display(),
     );
     if matches!(Query.Kind, CollisionKind::Folders) {
-        let Message = format!("{Message}\n\nMerge the contents or keep both folders under different names.");
+        let Message = format!("{Message}\n\nMerge combines matching subfolders. File conflicts are handled separately.");
         let Purpose = PromptPurpose::Collision { Identifier, Folders: true };
         return Prompt::New("Folder already exists", &Message, &["Merge", "Keep Both", "Skip", "Cancel"], Purpose).WithToggle("Do this for all folder conflicts");
     }

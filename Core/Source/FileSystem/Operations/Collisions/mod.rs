@@ -9,16 +9,19 @@ impl Engine {
         (!self.State.IsCancelled()).then_some(Name)
     }
 
-    pub(super) fn ResolveCollision(&mut self, Source: &Path, Details: &Info, Target: &Path, Existing: &Info) -> CollisionChoice {
+    pub(super) fn ResolveCollision(&mut self, Source: &Path, Details: &Info, Target: &Path, Existing: &Info, MergeSubfolders: bool) -> CollisionChoice {
         if self.State.IsCancelled() {
             return CollisionChoice::Cancel;
         }
-        let ExactTarget = matches!(&self.Result.Request, Request::MovePairs(_));
-        let Kind = if ExactTarget && Details.IsDirectory() && SameParent(Source, Target) {
-            let Some(Suggested) = self.AvailableName(Target, true) else { return CollisionChoice::Cancel };
-            CollisionKind::Rename(Suggested)
+        let Kind = if matches!(&self.Result.Request, Request::MovePairs(_)) && Details.IsDirectory() {
+            if SameParent(Source, Target) {
+                let Some(Suggested) = self.AvailableName(Target, true) else { return CollisionChoice::Cancel };
+                CollisionKind::Rename(Suggested)
+            } else {
+                CollisionKind::FixedDestination
+            }
         } else if Details.IsPlainDirectory() && Existing.IsDirectory() {
-            if ExactTarget {
+            if MergeSubfolders && Existing.IsPlainDirectory() && self.FolderChoice.is_none() {
                 return CollisionChoice::Merge;
             }
             CollisionKind::Folders
@@ -32,7 +35,7 @@ impl Engine {
         let ApplyAll = match &Kind {
             CollisionKind::Item => Some(&mut self.ItemChoice),
             CollisionKind::Folders => Some(&mut self.FolderChoice),
-            CollisionKind::Rename(_) => None,
+            CollisionKind::Rename(_) | CollisionKind::FixedDestination => None,
         };
         if let Some(Some(Choice)) = ApplyAll.as_deref() {
             return Choice.clone();

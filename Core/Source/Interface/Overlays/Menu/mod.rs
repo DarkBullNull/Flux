@@ -481,7 +481,7 @@ impl App {
                     }
                 }
             }
-            MenuAction::SystemProperties => self.Deferred.push(Deferred::SystemProperties),
+            MenuAction::SystemProperties => self.OpenSystemProperties(),
             MenuAction::MoreOptions => {
                 if let MenuPurpose::Context { Pane, Items, Background, ScreenX, ScreenY } = Purpose {
                     self.Deferred.push(Deferred::ContextMenu { Pane, Items, Background, X: ScreenX, Y: ScreenY });

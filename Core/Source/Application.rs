@@ -53,6 +53,7 @@ pub enum Event {
     FolderSize { Token: u64, Bytes: u64, Files: u64, Folders: u64, Done: bool },
     Module(ModuleEvent),
     ShellMenu(crate::Platform::Menus::Extensions::ShellMenuUpdate),
+    SystemProperties(Result<(), String>),
     FolderSizes(Vec<(PathBuf, crate::FileSystem::Sizes::FolderSize)>),
     Reveal(PathBuf, bool),
     Update(crate::Services::Update::UpdateEvent),
@@ -92,7 +93,6 @@ pub enum Deferred {
     ContextMenu { Pane: usize, Items: Vec<PathBuf>, Background: Option<PathBuf>, X: i32, Y: i32 },
     StartDrag { Items: Vec<PathBuf> },
     Properties(Vec<PathBuf>),
-    SystemProperties,
     OpenWith(PathBuf),
     Open(PathBuf),
     RunAs(PathBuf),
@@ -150,6 +150,7 @@ pub struct App {
     pub Modules: ModuleHost,
     pub ShellMenus: Option<crate::Platform::Menus::Extensions::ShellMenus>,
     pub ShellUsage: crate::Interface::Overlays::Menu::Native::ShellUsage,
+    pub OpeningSystemProperties: bool,
     pub Performance: Performance,
     pub Sidebar: SidebarState,
     pub Inspector: InspectorState,
@@ -258,11 +259,6 @@ fn RunDeferred(Window: HWND) {
                 Deferred::Properties(Items) => {
                     if let Err(Message) = Platform::Shell::ShowProperties(Window, &Items) {
                         WithApp(|App| App.Fail("Properties", &Message));
-                    }
-                }
-                Deferred::SystemProperties => {
-                    if let Err(Message) = Platform::Shell::ShowSystemProperties(Window) {
-                        WithApp(|App| App.Fail("Could not open system properties", &Message));
                     }
                 }
                 Deferred::OpenWith(Item) => {
@@ -420,6 +416,7 @@ impl App {
             Modules,
             ShellMenus: None,
             ShellUsage: Default::default(),
+            OpeningSystemProperties: false,
             Performance: Performance::New(),
             Sidebar: SidebarState::default(),
             Inspector: InspectorState::default(),
@@ -896,6 +893,7 @@ impl App {
             Event::FolderSize { Token, Bytes, Files, Folders, Done } => self.Inspector.AcceptSize(Token, Bytes, Files, Folders, Done),
             Event::Module(Update) => self.OnModuleEvent(Update),
             Event::ShellMenu(Update) => self.AcceptShellMenu(Update),
+            Event::SystemProperties(Result) => self.OnSystemProperties(Result),
             Event::FolderSizes(Results) => self.AcceptFolderSizes(Results),
             Event::Update(Outcome) => self.OnUpdate(Outcome),
             Event::Elevation(Ok(Some(Permit))) => {

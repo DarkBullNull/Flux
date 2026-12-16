@@ -500,6 +500,28 @@ impl App {
         self.ShowPrompt(Question);
     }
 
+    pub fn OpenSystemProperties(&mut self) {
+        if self.OpeningSystemProperties {
+            return;
+        }
+        self.OpeningSystemProperties = true;
+        let Sink = self.Sink.clone();
+        let Started = crate::Services::Workers::Spawn("System Properties", move || {
+            let Result = crate::Platform::Shell::ShowSystemProperties();
+            Sink.Send(crate::Application::Event::SystemProperties(Result));
+        });
+        if let Err(Error) = Started {
+            self.OnSystemProperties(Err(Error.to_string()));
+        }
+    }
+
+    pub fn OnSystemProperties(&mut self, Result: Result<(), String>) {
+        self.OpeningSystemProperties = false;
+        if let Err(Message) = Result {
+            self.Fail("Could not open system properties", &Message);
+        }
+    }
+
     pub fn OfferElevation(&mut self, Folder: PathBuf) {
         let Message = format!("Windows denied access to \"{}\".\n\nRestart Flux as administrator to open it? Your tabs stay open.", Folder.display());
         self.ShowPrompt(Prompt::New("Access denied", &Message, &["Restart as administrator", "Cancel"], PromptPurpose::Elevate(Folder)));

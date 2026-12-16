@@ -5,6 +5,7 @@ use crate::Control::Commands::Command;
 use crate::FileSystem::Sorting::SortKey;
 use crate::Interface::{FileView, Hit, Rect};
 use crate::Platform;
+use std::borrow::Cow;
 
 const Delay: u32 = 550;
 const Chained: u32 = 60;
@@ -211,7 +212,22 @@ fn EntryText(Purpose: &MenuPurpose, Entry: &MenuEntry) -> Option<String> {
     Some(Text.to_string())
 }
 
-pub fn Text(App: &App, Target: Hit) -> Option<String> {
+enum TipText<'a> {
+    FileName(&'a [u16]),
+    Message(String),
+}
+
+fn Text(App: &App, Target: Hit) -> Option<TipText<'_>> {
+    if let Hit::FileName { Pane, Index, .. } = Target {
+        if FileView::NameTip(App, Pane) != Some(Target) {
+            return None;
+        }
+        return Some(TipText::FileName(App.Tab(Pane as usize).Listing.Name(Index)));
+    }
+    Message(App, Target).map(TipText::Message)
+}
+
+fn Message(App: &App, Target: Hit) -> Option<String> {
     let Fixed = match Target {
         Hit::Run(Item) => ForCommand(Item),
         Hit::Minimize => "Minimize Flux to the taskbar.",
@@ -233,12 +249,6 @@ pub fn Text(App: &App, Target: Hit) -> Option<String> {
         Hit::FilterClear { .. } => "Clear the filter and show every item again.",
         Hit::Header { .. } => "Sort by this column. Click again to reverse. Right-click to choose which columns are shown.",
         Hit::HeaderResize { .. } => "Drag to change the width of this column.",
-        Hit::FileName { Pane, Index, .. } => {
-            if FileView::NameTip(App, Pane) != Some(Target) {
-                return None;
-            }
-            return Some(App.Tab(Pane as usize).Listing.NameString(Index));
-        }
         Hit::SidebarRow(Row) => return crate::Interface::Chrome::Sidebar::RowPath(App, Row as usize).map(|Item| Item.display().to_string()),
         Hit::SidebarToggle(_) => "Collapse or expand this section.",
         Hit::InspectorAction(0) => ForCommand(Command::CalculateSize),
@@ -315,14 +325,20 @@ pub fn Draw(App: &mut App) {
         App.HideTip();
         return;
     };
-    let Wide: Vec<u16> = Content.encode_utf16().collect();
     let Colors = App.Theme.Colors.clone();
-    let Preferred = App.Draw.Measure(&Wide, crate::Interface::Style::Body).min(MaxWidth) + 2.0;
-    let Name = if matches!(App.Tip.Target, Hit::FileName { .. }) {
-        let Margin = Padding * 2.0 + 8.0;
-        App.Draw.LayoutName(&Wide, Preferred, App.Width - Margin, App.Height - Margin, false)
-    } else {
-        None
+    let (Wide, Preferred, Name) = match Content {
+        TipText::FileName(Text) => {
+            let mut Cached = App.Draw.HoveredName.borrow_mut();
+            let Preferred = Cached.Measure(&App.Draw, Text).min(MaxWidth) + 2.0;
+            let Margin = Padding * 2.0 + 8.0;
+            let Layout = Cached.Layout(&App.Draw, Preferred, App.Width - Margin, App.Height - Margin, false);
+            (Cow::Borrowed(Text), Preferred, Layout)
+        }
+        TipText::Message(Text) => {
+            let Buffer: Vec<u16> = Text.encode_utf16().collect();
+            let Preferred = App.Draw.Measure(&Buffer, crate::Interface::Style::Body).min(MaxWidth) + 2.0;
+            (Cow::Owned(Buffer), Preferred, None)
+        }
     };
     let (Width, Height) = match &Name {
         Some(Layout) => (Layout.Width, Layout.Height),
@@ -340,6 +356,7 @@ pub fn Draw(App: &mut App) {
     let Top = if Below + BoxHeight <= Bounds.Bottom { Below } else { (App.Pointer.Y - 8.0 - BoxHeight).max(Bounds.Top) };
     let Box = Rect::New(Left, Top, BoxWidth, BoxHeight);
     if WorkArea.is_some() {
+        let Wide = Wide.into_owned();
         let mut Overlay = App.Overlay.take();
         if let Some(Overlay::Menu(State)) = &mut Overlay {
             if let Err(Error) = State.DrawTip(App, Box, &Wide, Padding) {

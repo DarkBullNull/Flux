@@ -9,6 +9,7 @@ use crate::Control::Panes::{LoadState, Tab};
 use crate::FileSystem::{AttributeHidden, FlagSelected, Location};
 use crate::FileSystem::Sorting::SortKey;
 use crate::Services::Config::{ColumnKind, ColumnSetting, ViewMode};
+use std::rc::Rc;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP};
 
 #[derive(Clone, Copy, Debug)]
@@ -157,7 +158,7 @@ struct ExpandedName {
     Area: Rect,
     Position: usize,
     Index: u32,
-    Layout: NameLayout,
+    Layout: Rc<NameLayout>,
 }
 
 #[derive(Default)]
@@ -221,7 +222,7 @@ pub fn NameTip(App: &App, Pane: u8) -> Option<Hit> {
     if !Label.Contains(X, Y) {
         return None;
     }
-    let Width = App.Draw.Measure(Tab.Listing.Name(Index), Style::Body);
+    let Width = App.Draw.HoveredName.borrow_mut().Measure(&App.Draw, Tab.Listing.Name(Index));
     if Width <= Label.Width() {
         let Left = Shape.NameLeft(Label, Width);
         let Right = Left + Width;
@@ -480,19 +481,19 @@ fn ExpandName(App: &App, Pane: usize, Shape: &Geometry, First: usize, Last: usiz
     if Bounds.Width() <= 9.0 || Bounds.Height() <= 4.0 {
         return None;
     }
-    let Name = Tab.Listing.Name(Index);
-    let Measured = App.Draw.Measure(Name, Style::Body);
+    let mut Name = App.Draw.SelectedName.borrow_mut();
+    let Measured = Name.Measure(&App.Draw, Tab.Listing.Name(Index));
     let Centered = matches!(Shape.Mode, ViewMode::Grid | ViewMode::Thumbnails);
     let TextLeft = Shape.NameLeft(Label, Measured);
     if Measured <= Label.Width() && TextLeft >= Bounds.Left && TextLeft + Measured <= Bounds.Right {
         return None;
     }
     let Preferred = if Centered { Label.Width().max((Measured / 3.0).ceil().min(320.0)) } else { Measured.ceil() + 2.0 };
-    let mut Layout = App.Draw.LayoutName(Name, Preferred, Bounds.Width() - 8.0, Bounds.Height() - 4.0, Centered)?;
+    let mut Layout = Name.Layout(&App.Draw, Preferred, Bounds.Width() - 8.0, Bounds.Height() - 4.0, Centered)?;
     if Layout.Height + 4.0 > Bounds.Height() {
         Bounds.Left = 4.0;
         Bounds.Right = App.Width - 4.0;
-        Layout = App.Draw.LayoutName(Name, Preferred.max(320.0), Bounds.Width() - 8.0, Bounds.Height() - 4.0, Centered)?;
+        Layout = Name.Layout(&App.Draw, Preferred.max(320.0), Bounds.Width() - 8.0, Bounds.Height() - 4.0, Centered)?;
     }
     let Height = (Layout.Height + 4.0).max(Label.Height()).min(Bounds.Height());
     let Left = Shape.NameLeft(Label, Layout.Width);

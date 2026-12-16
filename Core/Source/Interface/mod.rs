@@ -6,6 +6,8 @@ pub mod Theme;
 pub mod Widgets;
 
 use crate::Control::Commands::Command;
+use std::cell::RefCell;
+use std::rc::Rc;
 use Theme::{Color, Metrics};
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -203,10 +205,48 @@ pub enum Align {
     Right,
 }
 
-pub struct NameLayout {
+#[derive(PartialEq)]
+struct NameBounds {
+    Preferred: f32,
+    MaxWidth: f32,
+    MaxHeight: f32,
+    Centered: bool,
+}
+
+struct NameLayout {
     Layout: IDWriteTextLayout,
-    pub Width: f32,
-    pub Height: f32,
+    Bounds: NameBounds,
+    Width: f32,
+    Height: f32,
+}
+
+#[derive(Default)]
+struct NameCache {
+    Text: Vec<u16>,
+    Width: f32,
+    Layouts: [Option<Rc<NameLayout>>; 2],
+}
+
+impl NameCache {
+    fn Measure(&mut self, Draw: &Renderer, Text: &[u16]) -> f32 {
+        if self.Text != Text {
+            self.Text.clear();
+            self.Text.extend_from_slice(Text);
+            self.Width = Draw.Measure(Text, Style::Body);
+            self.Layouts = Default::default();
+        }
+        self.Width
+    }
+
+    fn Layout(&mut self, Draw: &Renderer, Preferred: f32, MaxWidth: f32, MaxHeight: f32, Centered: bool) -> Option<Rc<NameLayout>> {
+        let Bounds = NameBounds { Preferred, MaxWidth, MaxHeight, Centered };
+        if let Some(Cached) = self.Layouts.iter().flatten().find(|Item| Item.Bounds == Bounds) {
+            return Some(Rc::clone(Cached));
+        }
+        let Layout = Rc::new(Draw.LayoutName(&self.Text, Bounds)?);
+        self.Layouts[1] = self.Layouts[0].replace(Rc::clone(&Layout));
+        Some(Layout)
+    }
 }
 
 pub struct Renderer {
@@ -219,6 +259,8 @@ pub struct Renderer {
     Formats: Vec<IDWriteTextFormat>,
     WrapFormat: Option<IDWriteTextFormat>,
     MonoWrapFormat: Option<IDWriteTextFormat>,
+    SelectedName: RefCell<NameCache>,
+    HoveredName: RefCell<NameCache>,
     Scratch: Vec<u16>,
     pub Dpi: f32,
     pub Generation: u64,
@@ -244,6 +286,8 @@ impl Renderer {
             Formats: Vec::new(),
             WrapFormat: None,
             MonoWrapFormat: None,
+            SelectedName: Default::default(),
+            HoveredName: Default::default(),
             Scratch: Vec::with_capacity(512),
             Dpi,
             Generation: 1,
@@ -294,13 +338,22 @@ impl Renderer {
         Formats.push(self.CreateFormat(IconFamily, 12.0, DWRITE_FONT_WEIGHT_NORMAL, false)?);
         Formats.push(self.CreateFormat(IconFamily, 10.0, DWRITE_FONT_WEIGHT_NORMAL, false)?);
         Formats.push(self.CreateFormat(&Family, Sizes.FontSize + 2.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?);
+        self.ClearNameCaches();
         self.Formats = Formats;
         self.WrapFormat = Some(self.CreateFormat(&Family, Sizes.FontSize, DWRITE_FONT_WEIGHT_NORMAL, true)?);
         self.MonoWrapFormat = Some(self.CreateFormat(MonoFamily, Sizes.SmallFontSize, DWRITE_FONT_WEIGHT_NORMAL, true)?);
         Ok(())
     }
 
+    fn ClearNameCaches(&mut self) {
+        *self.SelectedName.get_mut() = NameCache::default();
+        *self.HoveredName.get_mut() = NameCache::default();
+    }
+
     pub fn SetDpi(&mut self, Dpi: f32) {
+        if self.Dpi != Dpi {
+            self.ClearNameCaches();
+        }
         self.Dpi = Dpi;
         if let Some(Target) = &self.Target {
             unsafe { Target.SetDpi(Dpi, Dpi) };
@@ -553,26 +606,26 @@ impl Renderer {
         unsafe { self.Write.CreateTextLayout(Text, Format, Width.max(1.0), 100000.0) }.ok()
     }
 
-    pub fn LayoutName(&self, Name: &[u16], Preferred: f32, MaxWidth: f32, MaxHeight: f32, Centered: bool) -> Option<NameLayout> {
-        let mut Width = Preferred.min(MaxWidth).max(1.0);
+    fn LayoutName(&self, Name: &[u16], Bounds: NameBounds) -> Option<NameLayout> {
+        let mut Width = Bounds.Preferred.min(Bounds.MaxWidth).max(1.0);
         let Layout = self.Layout(Name, self.WrapFormat.as_ref()?, Width)?;
         let mut Metrics = DWRITE_TEXT_METRICS::default();
         unsafe {
             Layout.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK).ok()?;
-            if Centered {
+            if Bounds.Centered {
                 Layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER).ok()?;
             }
             Layout.GetMetrics(&mut Metrics).ok()?;
-            if Metrics.height.ceil() > MaxHeight && Width < MaxWidth {
-                Width = MaxWidth;
+            if Metrics.height.ceil() > Bounds.MaxHeight && Width < Bounds.MaxWidth {
+                Width = Bounds.MaxWidth;
                 Layout.SetMaxWidth(Width).ok()?;
                 Layout.GetMetrics(&mut Metrics).ok()?;
             }
         }
-        Some(NameLayout { Layout, Width, Height: Metrics.height.ceil() })
+        Some(NameLayout { Layout, Bounds, Width, Height: Metrics.height.ceil() })
     }
 
-    pub fn DrawName(&self, Name: &NameLayout, X: f32, Y: f32, Value: Color) {
+    fn DrawName(&self, Name: &NameLayout, X: f32, Y: f32, Value: Color) {
         if let Some((Target, Brush)) = self.Paint(Value) {
             let Origin = windows_numerics::Vector2 { X, Y };
             unsafe { Target.DrawTextLayout(Origin, &Name.Layout, Brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) };
